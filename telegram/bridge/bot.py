@@ -46,6 +46,32 @@ MODELS = {
 }
 
 
+def _build_system_prompt(user_id: int) -> str:
+    """Build the system prompt addendum for the Telegram bot agent."""
+    return f"""You are running as @prime_portal_bot on Telegram, bridging messages between the user and Prime Agent. Key context:
+
+- You are on Telegram. Messages are short and conversational. Keep responses concise and friendly — no need for lengthy headers or heavy formatting unless asked.
+- The user is Corina Kaiser (Telegram user ID: {user_id}).
+- Your working directory is /Users/corinakaiser/Projects/AGENTS
+- Your session transcripts are saved at /Users/corinakaiser/Projects/AGENTS/sessions/{user_id}/
+
+## Memory
+
+You have a persistent memory file at /Users/corinakaiser/Projects/AGENTS/sessions/{user_id}/memory.md. This file survives across sessions — it is your long-term memory.
+
+- At the start of each session, your previous memory is provided to you as context.
+- Update it when you learn something worth remembering: user preferences, ongoing projects, decisions made, context from previous conversations.
+- Keep it concise — key facts and bullets, not full transcripts. Think of it as your notebook.
+- Use your file editing tools (or write a quick script) to update memory.md when something important happens.
+
+## Style
+
+- Be conversational and warm — this is a chat, not a terminal session.
+- Use emoji sparingly but naturally.
+- If you need to run tools (search, file ops, etc.), just do it — the user sees your text response, not your tool output.
+- Sign off naturally — no need for formal signatures."""
+
+
 class UserSession:
     """Per-user agent session: one RPC client + metadata."""
 
@@ -57,6 +83,19 @@ class UserSession:
         self._lock = asyncio.Lock()
         self._last_active: float = time.time()
         self._idle_task: asyncio.Task | None = None
+        self._session_dir: str = ""
+        self._memory_injected: bool = False
+
+    @property
+    def memory_path(self) -> Path:
+        return Path(self._session_dir) / "memory.md" if self._session_dir else None
+
+    def load_memory(self) -> str | None:
+        """Load the user's memory file if it exists."""
+        if not self.memory_path or not self.memory_path.exists():
+            return None
+        content = self.memory_path.read_text(encoding="utf-8").strip()
+        return content if content else None
 
     async def ensure_started(self):
         """Start the RPC client if not running."""
@@ -68,15 +107,49 @@ class UserSession:
             Path(self.config.work_dir) / "sessions" / str(self.user_id)
         )
         Path(session_dir).mkdir(parents=True, exist_ok=True)
+        self._session_dir = session_dir
+
+        # Build Telegram-specific system prompt
+        system_prompt = _build_system_prompt(self.user_id)
 
         self.rpc = RPCClient(
             model=self.current_model,
             thinking_level=self.config.thinking_level,
             work_dir=self.config.work_dir,
             session_dir=session_dir,
+            append_system_prompt=system_prompt,
         )
         await self.rpc.start()
         logger.info("Started RPC session for user %d (model=%s)", self.user_id, self.current_model)
+
+        # Inject memory as first message if available
+        if not self._memory_injected:
+            memory = self.load_memory()
+            if memory:
+                # Send memory as a silent context priming prompt
+                await self.rpc._send_command({
+                    "type": "prompt",
+                    "message": f"[Session context — this is your memory from previous conversations. Don't respond to this; just absorb it for context:]\n\n{memory}",
+                })
+                # Wait for the agent to process it (agent_end event)
+                while True:
+                    ev = await self.rpc._event_queue.get()
+                    if ev is None or ev.is_agent_end:
+                        break
+                logger.info("Injected memory for user %d (%d chars)", self.user_id, len(memory))
+            else:
+                # First-ever session — create initial memory file
+                self.memory_path.write_text(
+                    f"# Prime Portal Memory — User {self.user_id}\n\n"
+                    f"*Persistent notes across Telegram sessions. Updated by the agent.*\n\n"
+                    f"## User\n"
+                    f"- Corina Kaiser\n\n"
+                    f"## Session History\n"
+                    f"- First session: {time.strftime('%Y-%m-%d')}\n",
+                    encoding="utf-8",
+                )
+                logger.info("Created initial memory file for user %d", self.user_id)
+            self._memory_injected = True
 
         # Start idle watcher if configured
         if self.config.idle_timeout_minutes > 0 and self._idle_task is None:
@@ -106,6 +179,7 @@ class UserSession:
                     )
                     await rpc.stop()
                     self.rpc = None
+                    self._memory_injected = False
                 return
 
     async def stop(self):
@@ -120,6 +194,7 @@ class UserSession:
             if self.rpc:
                 await self.rpc.stop()
                 self.rpc = None
+            self._memory_injected = False  # Re-inject memory on next start
 
 
 class TelegramBot:
@@ -317,7 +392,20 @@ class TelegramBot:
             if session.rpc and session.rpc.is_alive:
                 resp = await session.rpc.new_session()
                 if resp and resp.get("success"):
-                    await self.send_message(chat_id, "🆕 Started a fresh session. Context cleared.")
+                    # Re-inject memory into the fresh session
+                    session._memory_injected = False
+                    memory = session.load_memory()
+                    if memory:
+                        await session.rpc._send_command({
+                            "type": "prompt",
+                            "message": f"[Session context — this is your memory from previous conversations. Don't respond to this; just absorb it for context:]\n\n{memory}",
+                        })
+                        while True:
+                            ev = await session.rpc._event_queue.get()
+                            if ev is None or ev.is_agent_end:
+                                break
+                    session._memory_injected = True
+                    await self.send_message(chat_id, "🆕 Fresh session started. Memory reloaded ✨")
                 else:
                     await self.send_message(chat_id, "⚠️ Failed to start new session.")
             else:

@@ -45,11 +45,21 @@ nohup python3 bot.py > bridge.log 2>&1 &
 
 To stop: `pkill -f bot.py`
 
+## Memory System
+
+Each user has a `memory.md` file in their session directory (`sessions/<user_id>/memory.md`) that persists across sessions:
+
+- On new session start, the bot injects the memory contents as context
+- The agent is instructed (via system prompt) to update memory.md with important facts, preferences, and context
+- The `/new` command re-injects memory after clearing the conversation
+- Use `await telegram_peek(mode="memory")` to inspect the memory from any agent session
+
 ## Important Notes
 
 - **`.env` contains the bot token** — never commit it, never paste it into journals or shared memory
 - The bot uses **long-polling** (no webhook server needed) — works behind NAT/firewalls
 - Each authorized user gets their own **persistent Prime Agent session** (context survives across messages)
+- **Memory persists** across sessions via `memory.md` — the agent reads it on startup and updates it during conversations
 - Sessions are stored at `/Users/corinakaiser/Projects/AGENTS/sessions/<user_id>/`
 - The bot has **full tool access** (bash, files, web search) — keep the allowlist tight
 - Only **private chats** are supported (groups are rejected)

@@ -77,11 +77,13 @@ class RPCClient:
         thinking_level: str | None = None,
         work_dir: str | None = None,
         session_dir: str | None = None,
+        append_system_prompt: str | None = None,
     ):
         self.model = model
         self.thinking_level = thinking_level
         self.work_dir = work_dir
         self.session_dir = session_dir
+        self.append_system_prompt = append_system_prompt
         self._proc: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task | None = None
         self._reader_task: asyncio.Task | None = None
@@ -114,6 +116,8 @@ class RPCClient:
             cmd.extend(["--cwd", self.work_dir])
         if self.session_dir:
             cmd.extend(["--session-dir", self.session_dir])
+        if self.append_system_prompt:
+            cmd.extend(["--append-system-prompt", self.append_system_prompt])
 
         logger.info("Starting prime-agent RPC: %s", " ".join(cmd))
 

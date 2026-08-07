@@ -108,6 +108,33 @@ def _read_logs(lines: int = 15) -> str:
     return "\n".join(out)
 
 
+def _read_memory() -> str:
+    """Read the memory.md file for the most recent user session."""
+    files = _find_session_files()
+    if not files:
+        return "No session files found — no memory yet."
+
+    # memory.md lives in the same directory as the session files
+    user_dir = files[-1].parent
+    memory_file = user_dir / "memory.md"
+
+    if not memory_file.exists():
+        return f"Memory file not found: {memory_file}\nThe bot will create it on the next session start."
+
+    content = memory_file.read_text(encoding="utf-8").strip()
+    if not content:
+        return f"Memory file exists but is empty: {memory_file}"
+
+    out = []
+    out.append("=" * 60)
+    out.append("🧠 TELEPORT BOT MEMORY (memory.md)")
+    out.append(f"   Path: {memory_file}")
+    out.append("=" * 60)
+    out.append("")
+    out.append(content)
+    return "\n".join(out)
+
+
 def _check_status() -> str:
     """Check if the bot process is running and report session info."""
     out = []
@@ -169,5 +196,7 @@ async def run(mode: str = "conversation", latest: int | None = None, lines: int 
         return _read_logs(lines=lines)
     elif mode == "status":
         return _check_status()
+    elif mode == "memory":
+        return _read_memory()
     else:
-        return f"Unknown mode: {mode}. Use 'conversation', 'logs', or 'status'."
+        return f"Unknown mode: {mode}. Use 'conversation', 'logs', 'memory', or 'status'."

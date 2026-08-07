@@ -21,6 +21,9 @@ await telegram_peek(mode="logs", lines=20)
 
 # Status check — is the bot running?
 await telegram_peek(mode="status")
+
+# See the bot's persistent memory
+await telegram_peek(mode="memory")
 ```
 
 Or from a shell cell:
@@ -37,6 +40,7 @@ Or from a shell cell:
 - **conversation** (default): User and assistant messages from the Telegram bot's Prime Agent session, with tool call summaries. Reads from the session JSONL transcript.
 - **logs**: Recent lines from the bot's `bridge.log`, including HTTP calls, errors, and prompt/response logging.
 - **status**: Whether the bot process is alive, how many sessions exist, and the session file sizes.
+- **memory**: The bot's persistent `memory.md` file — key facts and notes that survive across sessions.
 
 ## Notes
 

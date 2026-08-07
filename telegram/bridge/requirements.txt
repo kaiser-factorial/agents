@@ -1,0 +1,6 @@
+# Prime Agent Telegram Bridge — Python dependencies
+# Most are available in the prime-agent kernel venv already.
+# For standalone use, install with: pip install -r requirements.txt
+
+httpx>=0.27
+python-dotenv>=1.0

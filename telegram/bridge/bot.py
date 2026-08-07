@@ -1,0 +1,553 @@
+"""
+Prime Agent Telegram Bridge — main bot.
+
+A lightweight Telegram bot that bridges messages to a Prime Agent
+RPC subprocess. Each allowed user gets their own persistent agent
+session with streaming responses.
+
+Usage:
+    python bot.py
+
+Requires:
+    - TELEGRAM_BOT_TOKEN env var (get from @BotFather)
+    - ALLOWED_USER_IDS env var (comma-separated Telegram user IDs)
+    - httpx (already available in the prime-agent kernel venv)
+"""
+
+import asyncio
+import logging
+import time
+from pathlib import Path
+
+import httpx
+
+from config import Config
+from rpc_client import RPCClient
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+)
+logger = logging.getLogger("telegram-bridge")
+
+# Telegram Bot API base
+TG_API = "https://api.telegram.org/bot{token}/{method}"
+
+# Available models for /model command
+MODELS = {
+    "glm": "z-ai/glm-5.2",
+    "kimi": "moonshotai/kimi-k3",
+    "luna": "openai/gpt-5.6-luna",
+    "sonnet": "anthropic/claude-sonnet-5",
+    "opus": "anthropic/claude-opus-5",
+    "gemini": "google/gemini-2.5-pro",
+    "deepseek": "deepseek/deepseek-v3.2",
+    "grok": "x-ai/grok-4.20",
+}
+
+
+class UserSession:
+    """Per-user agent session: one RPC client + metadata."""
+
+    def __init__(self, config: Config, user_id: int):
+        self.config = config
+        self.user_id = user_id
+        self.rpc: RPCClient | None = None
+        self.current_model: str = config.default_model
+        self._lock = asyncio.Lock()
+        self._last_active: float = time.time()
+        self._idle_task: asyncio.Task | None = None
+
+    async def ensure_started(self):
+        """Start the RPC client if not running."""
+        if self.rpc and self.rpc.is_alive:
+            self._last_active = time.time()
+            return
+
+        session_dir = self.config.session_dir or str(
+            Path(self.config.work_dir) / "sessions" / str(self.user_id)
+        )
+        Path(session_dir).mkdir(parents=True, exist_ok=True)
+
+        self.rpc = RPCClient(
+            model=self.current_model,
+            thinking_level=self.config.thinking_level,
+            work_dir=self.config.work_dir,
+            session_dir=session_dir,
+        )
+        await self.rpc.start()
+        logger.info("Started RPC session for user %d (model=%s)", self.user_id, self.current_model)
+
+        # Start idle watcher if configured
+        if self.config.idle_timeout_minutes > 0 and self._idle_task is None:
+            self._idle_task = asyncio.create_task(self._idle_watcher())
+
+    async def _idle_watcher(self):
+        """Kill the RPC process after idle timeout."""
+        while True:
+            await asyncio.sleep(60)
+            rpc = self.rpc
+            if not rpc or not rpc.is_alive:
+                continue
+            elapsed = time.time() - self._last_active
+            if elapsed > self.config.idle_timeout_minutes * 60:
+                async with self._lock:
+                    # Re-check after acquiring — user may have just sent a message
+                    elapsed = time.time() - self._last_active
+                    if elapsed <= self.config.idle_timeout_minutes * 60:
+                        continue
+                    # Verify the rpc hasn't been replaced
+                    if self.rpc is not rpc:
+                        continue
+                    logger.info(
+                        "Idle timeout for user %d (%d min), stopping session",
+                        self.user_id,
+                        self.config.idle_timeout_minutes,
+                    )
+                    await rpc.stop()
+                    self.rpc = None
+                return
+
+    async def stop(self):
+        if self._idle_task:
+            self._idle_task.cancel()
+            try:
+                await self._idle_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._idle_task = None
+        async with self._lock:
+            if self.rpc:
+                await self.rpc.stop()
+                self.rpc = None
+
+
+class TelegramBot:
+    def __init__(self, config: Config):
+        self.config = config
+        self.sessions: dict[int, UserSession] = {}
+        self.client = httpx.AsyncClient(timeout=60.0)
+        self._offset = 0
+        self._running = False
+        self._update_tasks: set[asyncio.Task] = set()
+
+    async def tg_call(self, method: str, **params) -> dict:
+        """Call a Telegram Bot API method (with 429 retry)."""
+        url = TG_API.format(token=self.config.bot_token, method=method)
+        # Filter out None values — Telegram rejects null for optional params like parse_mode
+        params = {k: v for k, v in params.items() if v is not None}
+        for attempt in range(3):
+            try:
+                resp = await self.client.post(url, json=params)
+                data = resp.json()
+            except (httpx.TimeoutException, httpx.ConnectError) as e:
+                logger.warning("Telegram network error (%s): %s, retrying", method, e)
+                await asyncio.sleep(2)
+                continue
+            except Exception as e:
+                logger.error("Telegram response parse error (%s): %s", method, e)
+                return {"ok": False, "description": str(e)}
+            if data.get("ok"):
+                return data
+            # Handle 429 rate limit
+            if resp.status_code == 429:
+                retry_after = data.get("parameters", {}).get("retry_after", 1)
+                logger.warning("Telegram 429 rate limit, waiting %ds", retry_after)
+                await asyncio.sleep(min(retry_after, 10))
+                continue
+            logger.error("Telegram API error (%s): %s", method, data.get("description"))
+            return data
+        return data
+
+    async def send_message(self, chat_id: int, text: str, **extra) -> dict:
+        """Send a message, splitting if too long."""
+        results = []
+        for i in range(0, len(text), self.config.max_message_len):
+            chunk = text[i : i + self.config.max_message_len]
+            r = await self.tg_call(
+                "sendMessage",
+                chat_id=chat_id,
+                text=chunk,
+                parse_mode=extra.get("parse_mode"),
+                disable_web_page_preview=True,
+            )
+            results.append(r)
+        return results[0] if results else {}
+
+    async def edit_message(self, chat_id: int, message_id: int, text: str) -> dict:
+        """Edit an existing message."""
+        # Truncate to Telegram limit
+        if len(text) > self.config.max_message_len:
+            text = text[: self.config.max_message_len - 10] + "\n…"
+        return await self.tg_call(
+            "editMessageText",
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            disable_web_page_preview=True,
+        )
+
+    async def _safe_handle_update(self, update: dict):
+        """Wrapper that catches exceptions for fire-and-forget task dispatch."""
+        try:
+            await self.handle_update(update)
+        except Exception:
+            logger.exception("Error handling update %d", update.get("update_id"))
+        finally:
+            # Remove self from the tracked set
+            task = asyncio.current_task()
+            if task:
+                self._update_tasks.discard(task)
+
+    async def handle_update(self, update: dict):
+        """Process a single update from Telegram."""
+        # Only process new messages, not edits (avoids duplicate prompts)
+        message = update.get("message")
+        if not message:
+            return
+
+        chat_id = message["chat"]["id"]
+        user_id = message["from"]["id"]
+        text = message.get("text", "").strip()
+
+        # Auth check — silent on failure to avoid leaking info
+        if user_id not in self.config.allowed_user_ids:
+            logger.warning("Unauthorized access from user %d", user_id)
+            return
+
+        # Only allow private chats (no groups)
+        if message["chat"]["type"] != "private":
+            await self.send_message(chat_id, "This bot only works in private chats.")
+            return
+
+        # Handle commands
+        if text.startswith("/"):
+            await self.handle_command(chat_id, user_id, text)
+            return
+
+        if not text:
+            await self.send_message(chat_id, "Send me a text message and I'll relay it to Prime Agent! 🤖")
+            return
+
+        # Relay to Prime Agent
+        await self.handle_prompt(chat_id, user_id, text)
+
+    async def handle_command(self, chat_id: int, user_id: int, text: str):
+        """Handle slash commands."""
+        parts = text.split(maxsplit=1)
+        cmd = parts[0].lower()
+        args = parts[1] if len(parts) > 1 else ""
+
+        if cmd in ("/start", "/help"):
+            help_text = (
+                "🤖 *Prime Agent Telegram Bridge*\n\n"
+                "Send me any message and I'll relay it to Prime Agent. "
+                "Responses stream back in real-time.\n\n"
+                "*Commands:*\n"
+                "/model <name> — Switch model\n"
+                "/models — List available models\n"
+                "/new — Start a fresh session (clears context)\n"
+                "/abort — Stop the current generation\n"
+                "/status — Show current session status\n"
+                "/help — Show this help\n\n"
+                "*Available models:* glm, kimi, luna, sonnet, opus, gemini, deepseek, grok"
+            )
+            await self.send_message(chat_id, help_text, parse_mode="Markdown")
+
+        elif cmd == "/models":
+            model_list = "\n".join(
+                f"  `{key}` → {name}" for key, name in MODELS.items()
+            )
+            current = "Unknown"
+            if user_id in self.sessions:
+                current = self.sessions[user_id].current_model
+            await self.send_message(
+                chat_id,
+                f"📋 *Available models:*\n\n{model_list}\n\n"
+                f"*Current:* `{current}`\n\n"
+                "Use `/model <name>` to switch.",
+                parse_mode="Markdown",
+            )
+
+        elif cmd == "/model":
+            key = args.strip().lower()
+            if not key:
+                await self.send_message(
+                    chat_id,
+                    "Usage: `/model <name>`\nAvailable: " + ", ".join(MODELS.keys()),
+                    parse_mode="Markdown",
+                )
+                return
+            if key not in MODELS:
+                await self.send_message(
+                    chat_id,
+                    f"Unknown model `{key}`. Available: " + ", ".join(MODELS.keys()),
+                    parse_mode="Markdown",
+                )
+                return
+
+            new_model = MODELS[key]
+            session = self._get_or_create_session(user_id)
+
+            if session.rpc and session.rpc.is_alive:
+                resp = await session.rpc.set_model(new_model)
+                if resp and resp.get("success"):
+                    session.current_model = new_model
+                    await self.send_message(
+                        chat_id,
+                        f"✅ Switched to `{new_model}`",
+                        parse_mode="Markdown",
+                    )
+                else:
+                    await self.send_message(
+                        chat_id,
+                        f"⚠️ Failed to switch model. Still on `{session.current_model}`.",
+                        parse_mode="Markdown",
+                    )
+            else:
+                session.current_model = new_model
+                await self.send_message(
+                    chat_id,
+                    f"✅ Model set to `{new_model}` (will apply on next message)",
+                    parse_mode="Markdown",
+                )
+
+        elif cmd == "/new":
+            session = self._get_or_create_session(user_id)
+            if session.rpc and session.rpc.is_alive:
+                resp = await session.rpc.new_session()
+                if resp and resp.get("success"):
+                    await self.send_message(chat_id, "🆕 Started a fresh session. Context cleared.")
+                else:
+                    await self.send_message(chat_id, "⚠️ Failed to start new session.")
+            else:
+                await self.send_message(chat_id, "🆕 No active session. Next message will start fresh.")
+
+        elif cmd == "/abort":
+            session = self._get_or_create_session(user_id)
+            if session.rpc and session.rpc.is_alive:
+                await session.rpc.abort()
+                await self.send_message(chat_id, "⏹️ Aborted current generation.")
+            else:
+                await self.send_message(chat_id, "Nothing to abort.")
+
+        elif cmd == "/status":
+            session = self._get_or_create_session(user_id)
+            rpc_alive = session.rpc and session.rpc.is_alive
+            status_text = (
+                f"📊 *Session Status*\n\n"
+                f"*Model:* `{session.current_model}`\n"
+                f"*RPC alive:* {'✅' if rpc_alive else '❌'}\n"
+                f"*Thinking:* `{self.config.thinking_level}`\n"
+                f"*Work dir:* `{self.config.work_dir}`"
+            )
+            await self.send_message(chat_id, status_text, parse_mode="Markdown")
+
+        else:
+            await self.send_message(
+                chat_id,
+                f"Unknown command: {cmd}. Try /help",
+            )
+
+    async def handle_prompt(self, chat_id: int, user_id: int, text: str):
+        """Relay a prompt to Prime Agent and stream the response."""
+        logger.info("User %d → prompt: %s", user_id, text[:200])
+        session = self._get_or_create_session(user_id)
+
+        async with session._lock:
+            try:
+                await session.ensure_started()
+            except Exception as e:
+                logger.exception("Failed to start RPC session")
+                await self.send_message(
+                    chat_id,
+                    f"❌ Failed to start agent: {e}",
+                )
+                return
+
+            # Send a "thinking" placeholder
+            placeholder = await self.tg_call(
+                "sendMessage",
+                chat_id=chat_id,
+                text="🤔 *Thinking…*",
+                parse_mode="Markdown",
+            )
+            msg_id = placeholder.get("result", {}).get("message_id")
+
+            # Stream the response
+            accumulated = ""
+            last_edit_time = 0.0
+            tool_activities = []
+            edit_interval = self.config.stream_edit_interval_ms / 1000.0
+
+            try:
+                async for event in session.rpc.prompt(text):
+                    if event.type == "error":
+                        error_msg = event.data.get("error", "Unknown error")
+                        logger.error("RPC error: %s", error_msg)
+                        if msg_id:
+                            try:
+                                await self.edit_message(chat_id, msg_id, "❌ Agent error. Try again or /new.")
+                            except Exception:
+                                pass
+                        else:
+                            await self.send_message(chat_id, "❌ Agent error. Try again or /new.")
+                        return
+
+                    if event.is_tool_start:
+                        tool_name = event.tool_name
+                        if tool_name and tool_name not in tool_activities:
+                            tool_activities.append(tool_name)
+
+                    if event.is_text_delta:
+                        accumulated += event.text_delta
+
+                        # Throttle edits to avoid rate limits
+                        now = time.time()
+                        if now - last_edit_time > edit_interval and msg_id and accumulated:
+                            display = accumulated
+                            if len(display) < self.config.max_message_len:
+                                display += " ▌"
+                            try:
+                                await self.edit_message(chat_id, msg_id, display)
+                                last_edit_time = now
+                            except Exception:
+                                pass  # Rate limit or edit conflict; skip
+
+                    if event.is_agent_end:
+                        break
+
+                # Final edit with complete text
+                if msg_id and accumulated:
+                    if len(accumulated) <= self.config.max_message_len:
+                        await self.edit_message(chat_id, msg_id, accumulated)
+                    else:
+                        # Message too long — edit placeholder with first chunk, send rest
+                        await self.edit_message(chat_id, msg_id, accumulated[: self.config.max_message_len])
+                        remaining = accumulated[self.config.max_message_len :]
+                        await self.send_message(chat_id, remaining)
+                elif msg_id and not accumulated:
+                    await self.edit_message(chat_id, msg_id, "(No text response)")
+                else:
+                    if accumulated:
+                        await self.send_message(chat_id, accumulated)
+
+                # Show tool activity summary if any
+                if tool_activities:
+                    tools_summary = "🔧 Tools used: " + ", ".join(tool_activities)
+                    await self.send_message(chat_id, tools_summary)
+
+                logger.info("User %d ← response: %s", user_id, accumulated[:200])
+
+            except Exception:
+                logger.exception("Error during prompt handling")
+                # Edit the placeholder with a generic error (don't leak internals)
+                if msg_id:
+                    try:
+                        await self.edit_message(chat_id, msg_id, "❌ An error occurred. Try again or /abort.")
+                    except Exception:
+                        pass
+                else:
+                    await self.send_message(chat_id, "❌ An error occurred. Try again or /abort.")
+            finally:
+                session._last_active = time.time()
+
+    def _get_or_create_session(self, user_id: int) -> UserSession:
+        if user_id not in self.sessions:
+            self.sessions[user_id] = UserSession(self.config, user_id)
+        return self.sessions[user_id]
+
+    async def run(self):
+        """Main long-polling loop."""
+        errors = self.config.validate()
+        if errors:
+            for e in errors:
+                logger.error(e)
+            return
+
+        self._running = True
+        logger.info("Prime Agent Telegram Bridge starting up…")
+        logger.info("Allowed users: %s", self.config.allowed_user_ids)
+        logger.info("Default model: %s", self.config.default_model)
+
+        # Verify bot token
+        me = await self.tg_call("getMe")
+        if not me.get("ok"):
+            logger.error("Failed to verify bot token: %s", me.get("description"))
+            return
+
+        bot_name = me["result"]["username"]
+        logger.info("Connected as @%s", bot_name)
+        print(f"\n🤖 Bot is live as @{bot_name}")
+        print(f"   Send a message on Telegram to start chatting with Prime Agent!")
+        print(f"   Press Ctrl+C to stop.\n")
+
+        # Polling loop
+        while self._running:
+            try:
+                url = TG_API.format(token=self.config.bot_token, method="getUpdates")
+                resp = await self.client.post(
+                    url,
+                    json={
+                        "offset": self._offset,
+                        "timeout": 30,
+                        "allowed_updates": ["message"],
+                    },
+                    timeout=35.0,
+                )
+                data = resp.json()
+
+                if not data.get("ok"):
+                    desc = data.get("description", "unknown")
+                    logger.error("getUpdates error: %s", desc)
+                    await asyncio.sleep(5)
+                    continue
+
+                updates = data.get("result", [])
+                for update in updates:
+                    self._offset = update["update_id"] + 1
+                    # Fire each update as a task so concurrent users don't block each other
+                    task = asyncio.create_task(self._safe_handle_update(update))
+                    self._update_tasks.add(task)
+
+            except httpx.TimeoutException:
+                continue  # Normal for long polling
+            except (httpx.ConnectError, httpx.RemoteProtocolError) as e:
+                logger.error("Connection error: %s — retrying in 5s", e)
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.exception("Unexpected error in polling loop")
+                await asyncio.sleep(2)
+
+    async def shutdown(self):
+        """Clean up all sessions and close HTTP client."""
+        self._running = False
+        # Cancel and await in-flight update tasks
+        for task in list(self._update_tasks):
+            task.cancel()
+        if self._update_tasks:
+            await asyncio.gather(*self._update_tasks, return_exceptions=True)
+        self._update_tasks.clear()
+        # Stop all user sessions
+        for session in self.sessions.values():
+            await session.stop()
+        await self.client.aclose()
+        logger.info("Shutdown complete")
+
+
+async def main():
+    config = Config()
+    bot = TelegramBot(config)
+
+    try:
+        await bot.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        await bot.shutdown()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

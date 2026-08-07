@@ -1,0 +1,46 @@
+# ─────────────────────────────────────────────
+# Prime Agent AGENTS/ workspace — .gitignore
+# ─────────────────────────────────────────────
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store
+.DS_Store?
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# uv / hatch local venvs
+.uv/
+
+# Telegram bridge runtime artifacts
+telegram/bridge/bridge.log
+telegram/bridge/bridge-error.log
+
+# Prime Agent sessions & session artifacts (transcripts, kernel state)
+sessions/
+
+# Logs
+*.log
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+Thumbs.db

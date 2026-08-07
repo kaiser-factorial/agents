@@ -1,0 +1,7 @@
+# Local venvs from uv run
+.venv/
+uv.lock
+
+# Bot runtime logs (also covered by root .gitignore but explicit here)
+bridge/bridge.log
+bridge/bridge-error.log

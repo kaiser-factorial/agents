@@ -16,6 +16,7 @@ Requires:
 
 import asyncio
 import logging
+import signal
 import time
 from pathlib import Path
 
@@ -86,6 +87,8 @@ class UserSession:
         self._session_dir: str = ""
         self._memory_injected: bool = False
         self.current_thinking: str = config.thinking_level
+        self._msg_queue: asyncio.Queue = asyncio.Queue()
+        self._queue_worker: asyncio.Task | None = None
 
     @property
     def memory_path(self) -> Path:
@@ -184,6 +187,21 @@ class UserSession:
                 return
 
     async def stop(self):
+        # Cancel the queue worker
+        if self._queue_worker and not self._queue_worker.done():
+            self._queue_worker.cancel()
+            try:
+                await self._queue_worker
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._queue_worker = None
+        # Drain any pending messages
+        while not self._msg_queue.empty():
+            try:
+                self._msg_queue.get_nowait()
+                self._msg_queue.task_done()
+            except asyncio.QueueEmpty:
+                break
         if self._idle_task:
             self._idle_task.cancel()
             try:
@@ -873,9 +891,55 @@ class TelegramBot:
             )
 
     async def handle_prompt(self, chat_id: int, user_id: int, text: str, images: list[dict] | None = None, original_message: dict | None = None):
-        """Relay a prompt (with optional media) to Prime Agent and stream the response."""
-        logger.info("User %d → prompt: %s%s", user_id, text[:200], f" [+{len(images)} image(s)]" if images else "")
+        """Enqueue a prompt for sequential processing. Rapid-fire messages are queued."""
         session = self._get_or_create_session(user_id)
+
+        # If there's already something in the queue, notify the user
+        queue_size = session._msg_queue.qsize()
+        if queue_size > 0:
+            await self.send_message(chat_id, f"📥 Queued ({queue_size} ahead of you)…")
+
+        await session._msg_queue.put({
+            "chat_id": chat_id,
+            "user_id": user_id,
+            "text": text,
+            "images": images,
+            "original_message": original_message,
+        })
+
+        # Start the worker if not running
+        if session._queue_worker is None or session._queue_worker.done():
+            session._queue_worker = asyncio.create_task(self._queue_worker_loop(session))
+
+    async def _queue_worker_loop(self, session: UserSession):
+        """Drain the per-user message queue sequentially."""
+        try:
+            while True:
+                item = await session._msg_queue.get()
+                if item is None:
+                    break
+                await self._process_prompt(
+                    item["chat_id"],
+                    item["user_id"],
+                    item["text"],
+                    images=item["images"],
+                    original_message=item["original_message"],
+                    session=session,
+                )
+                session._msg_queue.task_done()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Queue worker error")
+
+    async def _process_prompt(self, chat_id: int, user_id: int, text: str,
+                              images: list[dict] | None = None,
+                              original_message: dict | None = None,
+                              session: UserSession | None = None):
+        """Process a single prompt — the actual relay + streaming logic."""
+        logger.info("User %d → prompt: %s%s", user_id, text[:200], f" [+{len(images)} image(s)]" if images else "")
+        if session is None:
+            session = self._get_or_create_session(user_id)
 
         async with session._lock:
             try:
@@ -1076,8 +1140,35 @@ async def main():
     config = Config()
     bot = TelegramBot(config)
 
+    # Handle SIGTERM (launchd) and SIGINT (Ctrl+C) for clean shutdown
+    loop = asyncio.get_running_loop()
+    shutdown_event = asyncio.Event()
+
+    def _signal_handler():
+        logger.info("Received shutdown signal, stopping gracefully…")
+        shutdown_event.set()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _signal_handler)
+        except NotImplementedError:
+            pass  # Not supported on Windows
+
     try:
-        await bot.run()
+        # Run the bot and the shutdown signal watcher concurrently
+        bot_task = asyncio.create_task(bot.run())
+        signal_task = asyncio.create_task(shutdown_event.wait())
+
+        # Wait for either the bot to stop or a signal to arrive
+        done, pending = await asyncio.wait(
+            {bot_task, signal_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+
+        # Cancel whichever is still running
+        for task in pending:
+            task.cancel()
+
     except KeyboardInterrupt:
         pass
     finally:

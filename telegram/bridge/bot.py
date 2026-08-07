@@ -197,6 +197,87 @@ class UserSession:
             self._memory_injected = False  # Re-inject memory on next start
 
 
+def _markdown_to_telegram_html(text: str) -> str:
+    """
+    Convert common Markdown to Telegram's HTML subset.
+    Telegram supports: <b>, <i>, <code>, <pre>, <a href="...">, <s>, <u>, <blockquote>.
+    This is a lightweight converter — not a full markdown parser.
+    """
+    import re
+
+    # First, escape HTML special characters in the raw text
+    # We'll handle code blocks specially to avoid double-escaping
+    lines = text.split("\n")
+    result = []
+    in_code_block = False
+    code_lang = ""
+    code_lines = []
+
+    for line in lines:
+        # Detect code fence
+        fence_match = re.match(r'^```(\w*)$', line.strip())
+        if fence_match:
+            if in_code_block:
+                # End of code block
+                code_content = "\n".join(code_lines)
+                # Escape HTML in code content
+                code_content = code_content.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                if code_lang:
+                    result.append(f'<pre><code class="language-{code_lang}">{code_content}</code></pre>')
+                else:
+                    result.append(f"<pre><code>{code_content}</code></pre>")
+                in_code_block = False
+                code_lang = ""
+                code_lines = []
+            else:
+                # Start of code block
+                in_code_block = True
+                code_lang = fence_match.group(1)
+                code_lines = []
+            continue
+
+        if in_code_block:
+            code_lines.append(line)
+            continue
+
+        # Escape HTML in normal lines
+        line = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+        # Inline code (must be done before other replacements to protect content)
+        line = re.sub(r'`([^`]+)`', r'<code>\1</code>', line)
+
+        # Bold: **text** or __text__
+        line = re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', line)
+        line = re.sub(r'__([^_]+)__', r'<b>\1</b>', line)
+
+        # Italic: *text* or _text_ (but not inside bold)
+        line = re.sub(r'(?<!\*)\*([^*\n]+)\*(?!\*)', r'<i>\1</i>', line)
+        line = re.sub(r'(?<!_)_([^_\n]+)_(?!_)', r'<i>\1</i>', line)
+
+        # Strikethrough: ~~text~~
+        line = re.sub(r'~~([^~]+)~~', r'<s>\1</s>', line)
+
+        # Links: [text](url)
+        line = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'<a href="\2">\1</a>', line)
+
+        # Blockquote: lines starting with >
+        if line.startswith("&gt;"):
+            line = f"<blockquote>{line[5:].strip()}</blockquote>"
+
+        # Headers: ### text → <b>text</b>
+        line = re.sub(r'^#{1,6}\s+(.+)$', r'<b>\1</b>', line)
+
+        result.append(line)
+
+    # If we ended inside a code block, flush it
+    if in_code_block and code_lines:
+        code_content = "\n".join(code_lines)
+        code_content = code_content.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        result.append(f"<pre><code>{code_content}</code></pre>")
+
+    return "\n".join(result)
+
+
 class TelegramBot:
     def __init__(self, config: Config):
         self.config = config
@@ -234,7 +315,7 @@ class TelegramBot:
             return data
         return data
 
-    async def send_message(self, chat_id: int, text: str, **extra) -> dict:
+    async def send_message(self, chat_id: int, text: str, parse_mode: str | None = None, **extra) -> dict:
         """Send a message, splitting if too long."""
         results = []
         for i in range(0, len(text), self.config.max_message_len):
@@ -243,11 +324,24 @@ class TelegramBot:
                 "sendMessage",
                 chat_id=chat_id,
                 text=chunk,
-                parse_mode=extra.get("parse_mode"),
+                parse_mode=parse_mode,
                 disable_web_page_preview=True,
             )
+            # If HTML parse failed, retry as plain text
+            if not r.get("ok") and parse_mode == "HTML":
+                r = await self.tg_call(
+                    "sendMessage",
+                    chat_id=chat_id,
+                    text=chunk,
+                    disable_web_page_preview=True,
+                )
             results.append(r)
         return results[0] if results else {}
+
+    async def send_agent_message(self, chat_id: int, text: str) -> dict:
+        """Send an agent response with markdown→HTML rendering (falls back to plain text)."""
+        html_text = _markdown_to_telegram_html(text)
+        return await self.send_message(chat_id, html_text, parse_mode="HTML")
 
     async def download_telegram_file(self, file_id: str) -> tuple[bytes, str] | None:
         """Download a file from Telegram. Returns (data, mime_type) or None on failure."""
@@ -369,18 +463,40 @@ class TelegramBot:
 
         return prompt_text, images
 
-    async def edit_message(self, chat_id: int, message_id: int, text: str) -> dict:
-        """Edit an existing message."""
-        # Truncate to Telegram limit
+    async def edit_message(self, chat_id: int, message_id: int, text: str, parse_mode: str | None = None) -> dict:
+        """Edit an existing message (with optional parse mode, falls back to plain text)."""
         if len(text) > self.config.max_message_len:
             text = text[: self.config.max_message_len - 10] + "\n…"
-        return await self.tg_call(
+        r = await self.tg_call(
             "editMessageText",
             chat_id=chat_id,
             message_id=message_id,
             text=text,
+            parse_mode=parse_mode,
             disable_web_page_preview=True,
         )
+        # If HTML parse failed, retry as plain text
+        if not r.get("ok") and parse_mode == "HTML":
+            r = await self.tg_call(
+                "editMessageText",
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                disable_web_page_preview=True,
+            )
+        return r
+
+    async def edit_agent_message(self, chat_id: int, message_id: int, text: str) -> dict:
+        """Edit a message with markdown→HTML rendering (falls back to plain text)."""
+        html_text = _markdown_to_telegram_html(text)
+        return await self.edit_message(chat_id, message_id, html_text, parse_mode="HTML")
+
+    async def send_typing_action(self, chat_id: int):
+        """Send a typing indicator to Telegram (expires after ~5 seconds)."""
+        try:
+            await self.tg_call("sendChatAction", chat_id=chat_id, action="typing")
+        except Exception:
+            pass  # Non-critical, don't let this interrupt the flow
 
     async def _safe_handle_update(self, update: dict):
         """Wrapper that catches exceptions for fire-and-forget task dispatch."""
@@ -446,6 +562,8 @@ class TelegramBot:
                 "/models — List available models\n"
                 "/new — Start a fresh session (clears context)\n"
                 "/abort — Stop the current generation\n"
+                "/memory show — View your persistent memory\n"
+                "/memory clear — Reset your memory\n"
                 "/status — Show current session status\n"
                 "/help — Show this help\n\n"
                 "*Available models:* glm, kimi, luna, sonnet, opus, gemini, deepseek, grok"
@@ -550,9 +668,43 @@ class TelegramBot:
                 f"*Model:* `{session.current_model}`\n"
                 f"*RPC alive:* {'✅' if rpc_alive else '❌'}\n"
                 f"*Thinking:* `{self.config.thinking_level}`\n"
-                f"*Work dir:* `{self.config.work_dir}`"
+                f"*Work dir:* `{self.config.work_dir}`\n"
+                f"*Memory:* {'✅ loaded' if session._memory_injected else '⏳ pending'}"
             )
             await self.send_message(chat_id, status_text, parse_mode="Markdown")
+
+        elif cmd == "/memory":
+            session = self._get_or_create_session(user_id)
+            sub = args.strip().lower()
+
+            if sub == "clear":
+                if session.memory_path and session.memory_path.exists():
+                    session.memory_path.write_text(
+                        f"# Prime Portal Memory — User {user_id}\n\n"
+                        f"*Persistent notes across Telegram sessions. Updated by the agent.*\n\n"
+                        f"## Session History\n"
+                        f"- Memory cleared: {time.strftime('%Y-%m-%d %H:%M')}\n",
+                        encoding="utf-8",
+                    )
+                    await self.send_message(chat_id, "🧠 Memory cleared. The agent will start fresh on next session.")
+                else:
+                    await self.send_message(chat_id, "No memory file to clear.")
+            elif sub == "show" or sub == "":
+                memory = session.load_memory()
+                if memory:
+                    # Truncate if too long
+                    if len(memory) > 3500:
+                        memory = memory[:3500] + "\n\n...[truncated — edit the file directly for full content]"
+                    await self.send_message(chat_id, "🧠 *Memory:*\n\n" + memory, parse_mode="Markdown")
+                else:
+                    await self.send_message(chat_id, "🧠 No memory file yet. It will be created on next session.")
+            else:
+                await self.send_message(
+                    chat_id,
+                    "Usage: `/memory show` — view memory\n"
+                    "       `/memory clear` — reset memory",
+                    parse_mode="Markdown",
+                )
 
         else:
             await self.send_message(
@@ -576,7 +728,8 @@ class TelegramBot:
                 )
                 return
 
-            # Send a "thinking" placeholder
+            # Send typing indicator + "thinking" placeholder
+            await self.send_typing_action(chat_id)
             placeholder = await self.tg_call(
                 "sendMessage",
                 chat_id=chat_id,
@@ -588,8 +741,12 @@ class TelegramBot:
             # Stream the response
             accumulated = ""
             last_edit_time = 0.0
+            last_typing_time = 0.0
             tool_activities = []
             edit_interval = self.config.stream_edit_interval_ms / 1000.0
+
+            # Send initial typing indicator
+            await self.send_typing_action(chat_id)
 
             try:
                 async for event in session.rpc.prompt(text, images=images):
@@ -609,18 +766,24 @@ class TelegramBot:
                         tool_name = event.tool_name
                         if tool_name and tool_name not in tool_activities:
                             tool_activities.append(tool_name)
+                        # Re-send typing indicator on tool starts (agent is working)
+                        await self.send_typing_action(chat_id)
 
                     if event.is_text_delta:
                         accumulated += event.text_delta
 
                         # Throttle edits to avoid rate limits
                         now = time.time()
+                        # Re-send typing indicator every ~4 seconds
+                        if now - last_typing_time > 4.0:
+                            await self.send_typing_action(chat_id)
+                            last_typing_time = now
                         if now - last_edit_time > edit_interval and msg_id and accumulated:
                             display = accumulated
                             if len(display) < self.config.max_message_len:
                                 display += " ▌"
                             try:
-                                await self.edit_message(chat_id, msg_id, display)
+                                await self.edit_agent_message(chat_id, msg_id, display)
                                 last_edit_time = now
                             except Exception:
                                 pass  # Rate limit or edit conflict; skip
@@ -628,20 +791,20 @@ class TelegramBot:
                     if event.is_agent_end:
                         break
 
-                # Final edit with complete text
+                # Final edit with complete text (rendered as HTML)
                 if msg_id and accumulated:
                     if len(accumulated) <= self.config.max_message_len:
-                        await self.edit_message(chat_id, msg_id, accumulated)
+                        await self.edit_agent_message(chat_id, msg_id, accumulated)
                     else:
                         # Message too long — edit placeholder with first chunk, send rest
-                        await self.edit_message(chat_id, msg_id, accumulated[: self.config.max_message_len])
+                        await self.edit_agent_message(chat_id, msg_id, accumulated[: self.config.max_message_len])
                         remaining = accumulated[self.config.max_message_len :]
-                        await self.send_message(chat_id, remaining)
+                        await self.send_agent_message(chat_id, remaining)
                 elif msg_id and not accumulated:
                     await self.edit_message(chat_id, msg_id, "(No text response)")
                 else:
                     if accumulated:
-                        await self.send_message(chat_id, accumulated)
+                        await self.send_agent_message(chat_id, accumulated)
 
                 # Show tool activity summary if any
                 if tool_activities:

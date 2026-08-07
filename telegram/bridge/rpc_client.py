@@ -321,6 +321,10 @@ class RPCClient:
         """Abort the current operation."""
         return await self._send_command({"type": "abort"}, timeout=5.0)
 
+    async def set_thinking_level(self, level: str):
+        """Set the thinking/reasoning level. Levels: off, minimal, low, medium, high, xhigh."""
+        return await self._send_command({"type": "set_thinking_level", "level": level})
+
     async def get_state(self) -> dict | None:
         """Get current session state."""
         resp = await self._send_command({"type": "get_state"})

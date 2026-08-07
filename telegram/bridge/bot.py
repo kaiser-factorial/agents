@@ -85,6 +85,7 @@ class UserSession:
         self._idle_task: asyncio.Task | None = None
         self._session_dir: str = ""
         self._memory_injected: bool = False
+        self.current_thinking: str = config.thinking_level
 
     @property
     def memory_path(self) -> Path:
@@ -114,7 +115,7 @@ class UserSession:
 
         self.rpc = RPCClient(
             model=self.current_model,
-            thinking_level=self.config.thinking_level,
+            thinking_level=self.current_thinking,
             work_dir=self.config.work_dir,
             session_dir=session_dir,
             append_system_prompt=system_prompt,
@@ -438,11 +439,47 @@ class TelegramBot:
             emoji = message["sticker"].get("emoji", "\U0001f5bc\ufe0f")
             media_note = f"[User sent a sticker: {emoji}]"
 
-        # Voice/audio
+        # Voice/audio — try to transcribe with whisper
         elif "voice" in message:
-            media_note = "[User sent a voice message — transcription not available]"
+            file_id = message["voice"]["file_id"]
+            result = await self.download_telegram_file(file_id)
+            if result:
+                data, _ = result
+                # Save to temp file and transcribe
+                import tempfile
+                with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
+                    tmp.write(data)
+                    tmp_path = tmp.name
+                try:
+                    transcript = await self.transcribe_audio(tmp_path)
+                finally:
+                    Path(tmp_path).unlink(missing_ok=True)
+                if transcript:
+                    media_note = f"[User sent a voice message, transcribed:]\n\"{transcript}\""
+                else:
+                    media_note = "[User sent a voice message — transcription failed]"
+            else:
+                media_note = "[User sent a voice message — download failed]"
         elif "audio" in message:
-            media_note = "[User sent an audio file — transcription not available]"
+            file_id = message["audio"]["file_id"]
+            result = await self.download_telegram_file(file_id)
+            if result:
+                data, _ = result
+                import tempfile
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                    tmp.write(data)
+                    tmp_path = tmp.name
+                try:
+                    transcript = await self.transcribe_audio(tmp_path)
+                finally:
+                    Path(tmp_path).unlink(missing_ok=True)
+                if transcript:
+                    title = message["audio"].get("title", "audio file")
+                    media_note = f"[User sent audio: {title}, transcribed:]\n\"{transcript}\""
+                else:
+                    media_note = "[User sent an audio file — transcription failed]"
+            else:
+                media_note = "[User sent an audio file — download failed]"
 
         # Video
         elif "video" in message:
@@ -498,6 +535,71 @@ class TelegramBot:
         except Exception:
             pass  # Non-critical, don't let this interrupt the flow
 
+    async def transcribe_audio(self, file_path: str) -> str | None:
+        """Transcribe an audio file using whisper CLI. Returns transcript text or None."""
+        import tempfile, subprocess
+        try:
+            # Use tiny model for speed, English by default
+            # Output to a temp dir and read the .txt file
+            with tempfile.TemporaryDirectory() as tmpdir:
+                result = subprocess.run(
+                    ["whisper", file_path, "--model", "tiny", "--output_format", "txt",
+                     "--output_dir", tmpdir, "--language", "en", "--verbose", "False"],
+                    capture_output=True, text=True, timeout=60,
+                )
+                if result.returncode != 0:
+                    logger.error("Whisper failed: %s", result.stderr[:200])
+                    return None
+                # Find the .txt output file
+                txt_files = list(Path(tmpdir).glob("*.txt"))
+                if txt_files:
+                    transcript = txt_files[0].read_text(encoding="utf-8").strip()
+                    return transcript if transcript else None
+            return None
+        except subprocess.TimeoutExpired:
+            logger.warning("Whisper transcription timed out")
+            return None
+        except Exception as e:
+            logger.error("Transcription error: %s", e)
+            return None
+
+    async def handle_callback(self, callback: dict):
+        """Handle an inline keyboard button press."""
+        callback_id = callback.get("id")
+        data = callback.get("data", "")
+        chat_id = callback.get("message", {}).get("chat", {}).get("id")
+        user_id = callback.get("from", {}).get("id")
+
+        # Auth check
+        if user_id not in self.config.allowed_user_ids:
+            await self.tg_call("answerCallbackQuery", callback_query_id=callback_id, text="Not authorized")
+            return
+
+        # Always answer the callback to stop the loading indicator
+        await self.tg_call("answerCallbackQuery", callback_query_id=callback_id)
+
+        if data.startswith("model:"):
+            model_id = data[6:]  # strip "model:" prefix
+            session = self._get_or_create_session(user_id)
+
+            # Find the key for display
+            key_name = model_id
+            for k, v in MODELS.items():
+                if v == model_id:
+                    key_name = k
+                    break
+
+            if session.rpc and session.rpc.is_alive:
+                resp = await session.rpc.set_model(model_id)
+                if resp and resp.get("success"):
+                    session.current_model = model_id
+                    await self.send_message(chat_id, f"✅ Switched to `{key_name}` ({model_id})", parse_mode="Markdown")
+                else:
+                    await self.send_message(chat_id, f"⚠️ Failed to switch. Still on `{session.current_model}`.", parse_mode="Markdown")
+            else:
+                session.current_model = model_id
+                await self.send_message(chat_id, f"✅ Model set to `{key_name}` ({model_id}) — applies on next message", parse_mode="Markdown")
+
     async def _safe_handle_update(self, update: dict):
         """Wrapper that catches exceptions for fire-and-forget task dispatch."""
         try:
@@ -512,6 +614,12 @@ class TelegramBot:
 
     async def handle_update(self, update: dict):
         """Process a single update from Telegram."""
+        # Handle inline keyboard callbacks
+        callback = update.get("callback_query")
+        if callback:
+            await self.handle_callback(callback)
+            return
+
         # Only process new messages, not edits (avoids duplicate prompts)
         message = update.get("message")
         if not message:
@@ -544,7 +652,7 @@ class TelegramBot:
             return
 
         # Relay to Prime Agent
-        await self.handle_prompt(chat_id, user_id, prompt_text, images=images)
+        await self.handle_prompt(chat_id, user_id, prompt_text, images=images, original_message=message)
 
     async def handle_command(self, chat_id: int, user_id: int, text: str):
         """Handle slash commands."""
@@ -562,6 +670,7 @@ class TelegramBot:
                 "/models — List available models\n"
                 "/new — Start a fresh session (clears context)\n"
                 "/abort — Stop the current generation\n"
+                "/thinking <level> — Set thinking (off|low|medium|high|xhigh)\n"
                 "/memory show — View your persistent memory\n"
                 "/memory clear — Reset your memory\n"
                 "/status — Show current session status\n"
@@ -571,18 +680,30 @@ class TelegramBot:
             await self.send_message(chat_id, help_text, parse_mode="Markdown")
 
         elif cmd == "/models":
-            model_list = "\n".join(
-                f"  `{key}` → {name}" for key, name in MODELS.items()
-            )
-            current = "Unknown"
-            if user_id in self.sessions:
-                current = self.sessions[user_id].current_model
-            await self.send_message(
-                chat_id,
-                f"📋 *Available models:*\n\n{model_list}\n\n"
-                f"*Current:* `{current}`\n\n"
-                "Use `/model <name>` to switch.",
+            session = self._get_or_create_session(user_id)
+            current = session.current_model
+
+            # Build inline keyboard with model buttons
+            keyboard = []
+            row = []
+            for key, model_id in MODELS.items():
+                # Mark current model with ✅
+                label = f"✅ {key}" if model_id == current else key
+                callback = f"model:{model_id}"
+                row.append({"text": label, "callback_data": callback})
+                # 2 buttons per row
+                if len(row) == 2:
+                    keyboard.append(row)
+                    row = []
+            if row:
+                keyboard.append(row)
+
+            await self.tg_call(
+                "sendMessage",
+                chat_id=chat_id,
+                text=f"📋 *Select a model*\nCurrent: `{current}`",
                 parse_mode="Markdown",
+                reply_markup={"inline_keyboard": keyboard},
             )
 
         elif cmd == "/model":
@@ -667,11 +788,50 @@ class TelegramBot:
                 f"📊 *Session Status*\n\n"
                 f"*Model:* `{session.current_model}`\n"
                 f"*RPC alive:* {'✅' if rpc_alive else '❌'}\n"
-                f"*Thinking:* `{self.config.thinking_level}`\n"
+                f"*Thinking:* `{session.current_thinking}`\n"
                 f"*Work dir:* `{self.config.work_dir}`\n"
                 f"*Memory:* {'✅ loaded' if session._memory_injected else '⏳ pending'}"
             )
             await self.send_message(chat_id, status_text, parse_mode="Markdown")
+
+        elif cmd == "/thinking":
+            level = args.strip().lower()
+            valid = {"off", "minimal", "low", "medium", "high", "xhigh"}
+            if not level:
+                session = self._get_or_create_session(user_id)
+                await self.send_message(
+                    chat_id,
+                    f"Current thinking: `{session.current_thinking}`\n"
+                    "Levels: " + " | ".join(f"`{v}`" for v in valid),
+                    parse_mode="Markdown",
+                )
+                return
+            if level not in valid:
+                await self.send_message(
+                    chat_id,
+                    f"Unknown level `{level}`. Valid: " + ", ".join(valid),
+                    parse_mode="Markdown",
+                )
+                return
+
+            session = self._get_or_create_session(user_id)
+            session.current_thinking = level
+            if session.rpc and session.rpc.is_alive:
+                resp = await session.rpc.set_thinking_level(level)
+                if resp and resp.get("success"):
+                    await self.send_message(chat_id, f"🧠 Thinking set to `{level}`", parse_mode="Markdown")
+                else:
+                    await self.send_message(
+                        chat_id,
+                        f"⚠️ Failed to set thinking. Will use `{level}` on next session.",
+                        parse_mode="Markdown",
+                    )
+            else:
+                await self.send_message(
+                    chat_id,
+                    f"🧠 Thinking set to `{level}` (applies on next message)",
+                    parse_mode="Markdown",
+                )
 
         elif cmd == "/memory":
             session = self._get_or_create_session(user_id)
@@ -712,7 +872,7 @@ class TelegramBot:
                 f"Unknown command: {cmd}. Try /help",
             )
 
-    async def handle_prompt(self, chat_id: int, user_id: int, text: str, images: list[dict] | None = None):
+    async def handle_prompt(self, chat_id: int, user_id: int, text: str, images: list[dict] | None = None, original_message: dict | None = None):
         """Relay a prompt (with optional media) to Prime Agent and stream the response."""
         logger.info("User %d → prompt: %s%s", user_id, text[:200], f" [+{len(images)} image(s)]" if images else "")
         session = self._get_or_create_session(user_id)
@@ -728,13 +888,14 @@ class TelegramBot:
                 )
                 return
 
-            # Send typing indicator + "thinking" placeholder
+            # Send typing indicator + "thinking" placeholder (as reply to user's message)
             await self.send_typing_action(chat_id)
             placeholder = await self.tg_call(
                 "sendMessage",
                 chat_id=chat_id,
                 text="🤔 *Thinking…*",
                 parse_mode="Markdown",
+                reply_to_message_id=message.get("message_id"),
             )
             msg_id = placeholder.get("result", {}).get("message_id")
 
@@ -865,7 +1026,7 @@ class TelegramBot:
                     json={
                         "offset": self._offset,
                         "timeout": 30,
-                        "allowed_updates": ["message"],
+                        "allowed_updates": ["message", "callback_query"],
                     },
                     timeout=35.0,
                 )

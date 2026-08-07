@@ -243,15 +243,21 @@ class RPCClient:
             logger.error("RPC command failed (process death): %s", e)
             return None
 
-    async def prompt(self, message: str) -> AsyncIterator[RPCEvent]:
+    async def prompt(self, message: str, images: list[dict] | None = None) -> AsyncIterator[RPCEvent]:
         """
         Send a prompt and yield events until agent_end.
         Uses try/finally to guarantee _is_streaming is always reset.
+
+        Args:
+            message: The text prompt.
+            images: Optional list of {"type": "image", "data": "base64...", "mimeType": "image/png"}
         """
         if self._is_streaming:
             cmd = {"type": "steer", "message": message}
         else:
             cmd = {"type": "prompt", "message": message}
+        if images:
+            cmd["images"] = images
 
         self._is_streaming = True
         try:

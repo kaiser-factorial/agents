@@ -70,6 +70,8 @@ await telegram_peek(mode="logs", lines=20)  # recent logs
 - 📡 **Long-polling** — no webhook server, works behind NAT/firewalls
 - 🌊 **Streaming responses** — text updates in real-time as the agent generates
 - 🔄 **Persistent sessions** — context maintained across messages
+- 🖼️ **Media support** — send photos, images, and text files; they're forwarded to the agent as image attachments or inline text
+- 🧠 **Memory harness** — per-user `memory.md` persists context across sessions
 - 🎛️ **Model switching** — switch between GLM, Kimi, Luna, Claude, Gemini, and more
 - 🔒 **User allowlist** — only authorized users can interact
 - 🏠 **Private chats only** — group chats are rejected

@@ -249,6 +249,126 @@ class TelegramBot:
             results.append(r)
         return results[0] if results else {}
 
+    async def download_telegram_file(self, file_id: str) -> tuple[bytes, str] | None:
+        """Download a file from Telegram. Returns (data, mime_type) or None on failure."""
+        result = await self.tg_call("getFile", file_id=file_id)
+        if not result.get("ok"):
+            logger.error("getFile failed: %s", result.get("description"))
+            return None
+
+        file_path = result["result"]["file_path"]
+        ext = Path(file_path).suffix.lower()
+        mime_map = {
+            ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".png": "image/png", ".gif": "image/gif",
+            ".webp": "image/webp", ".webm": "video/webm",
+            ".mp4": "video/mp4", ".pdf": "application/pdf",
+            ".txt": "text/plain", ".md": "text/markdown",
+            ".json": "application/json", ".csv": "text/csv",
+        }
+        mime_type = mime_map.get(ext, "application/octet-stream")
+
+        download_url = f"https://api.telegram.org/file/bot{self.config.bot_token}/{file_path}"
+        try:
+            resp = await self.client.get(download_url, timeout=60.0)
+            if resp.status_code == 200:
+                return resp.content, mime_type
+            logger.error("File download failed: HTTP %d", resp.status_code)
+            return None
+        except Exception as e:
+            logger.error("File download error: %s", e)
+            return None
+
+    async def extract_media_from_message(self, message: dict) -> tuple[str, list[dict]]:
+        """
+        Extract text and media from a Telegram message.
+        Returns (prompt_text, images) where images is a list of
+        {"type": "image", "data": "base64...", "mimeType": "..."}.
+        """
+        import base64
+
+        text = message.get("text", "").strip()
+        caption = message.get("caption", "").strip()
+        images = []
+        media_note = ""
+
+        # Photos — Telegram sends multiple sizes, pick the largest
+        if "photo" in message:
+            photo_sizes = message["photo"]
+            largest = photo_sizes[-1]
+            result = await self.download_telegram_file(largest["file_id"])
+            if result:
+                data, mime = result
+                b64 = base64.b64encode(data).decode("ascii")
+                images.append({"type": "image", "data": b64, "mimeType": mime})
+                media_note = "[User sent a photo]"
+            else:
+                media_note = "[User sent a photo but download failed]"
+
+        # Documents (files)
+        elif "document" in message:
+            doc = message["document"]
+            file_name = doc.get("file_name", "unknown")
+            mime_type = doc.get("mime_type", "application/octet-stream")
+
+            if mime_type.startswith("image/"):
+                result = await self.download_telegram_file(doc["file_id"])
+                if result:
+                    data, _ = result
+                    b64 = base64.b64encode(data).decode("ascii")
+                    images.append({"type": "image", "data": b64, "mimeType": mime_type})
+                    media_note = f"[User sent an image: {file_name}]"
+                else:
+                    media_note = f"[User sent an image: {file_name}, but download failed]"
+            else:
+                # Non-image document — download and include text-based files as context
+                result = await self.download_telegram_file(doc["file_id"])
+                if result:
+                    data, _ = result
+                    text_exts = (".txt", ".md", ".json", ".csv", ".py", ".js", ".ts", ".sh", ".yaml", ".yml", ".toml")
+                    if mime_type.startswith("text/") or file_name.endswith(text_exts):
+                        try:
+                            file_text = data.decode("utf-8", errors="replace")
+                            if len(file_text) > 10000:
+                                file_text = file_text[:10000] + "\n...[truncated]"
+                            media_note = f"[User sent file: {file_name}]\n```\n{file_text}\n```"
+                        except Exception:
+                            media_note = f"[User sent file: {file_name}] (binary, {len(data)} bytes)"
+                    else:
+                        media_note = f"[User sent file: {file_name}] ({mime_type}, {len(data)} bytes) — cannot display as text"
+                else:
+                    media_note = f"[User sent file: {file_name}, but download failed]"
+
+        # Stickers
+        elif "sticker" in message:
+            emoji = message["sticker"].get("emoji", "\U0001f5bc\ufe0f")
+            media_note = f"[User sent a sticker: {emoji}]"
+
+        # Voice/audio
+        elif "voice" in message:
+            media_note = "[User sent a voice message — transcription not available]"
+        elif "audio" in message:
+            media_note = "[User sent an audio file — transcription not available]"
+
+        # Video
+        elif "video" in message:
+            media_note = "[User sent a video — cannot process video]"
+
+        # Location
+        elif "location" in message:
+            loc = message["location"]
+            media_note = f"[User sent a location: {loc.get('latitude', 0)}, {loc.get('longitude', 0)}]"
+
+        # Build the final prompt text
+        prompt_text = text or caption or ""
+        if media_note:
+            if prompt_text:
+                prompt_text = f"{prompt_text}\n{media_note}"
+            else:
+                prompt_text = media_note
+
+        return prompt_text, images
+
     async def edit_message(self, chat_id: int, message_id: int, text: str) -> dict:
         """Edit an existing message."""
         # Truncate to Telegram limit
@@ -295,17 +415,20 @@ class TelegramBot:
             await self.send_message(chat_id, "This bot only works in private chats.")
             return
 
-        # Handle commands
-        if text.startswith("/"):
+        # Handle commands (only for pure text messages)
+        if text.startswith("/") and not any(k in message for k in ("photo", "document", "sticker", "voice", "audio", "video", "location")):
             await self.handle_command(chat_id, user_id, text)
             return
 
-        if not text:
-            await self.send_message(chat_id, "Send me a text message and I'll relay it to Prime Agent! 🤖")
+        # Extract text + media from the message
+        prompt_text, images = await self.extract_media_from_message(message)
+
+        if not prompt_text and not images:
+            await self.send_message(chat_id, "Send me a text message, photo, or file and I'll relay it to Prime Agent! 🤖")
             return
 
         # Relay to Prime Agent
-        await self.handle_prompt(chat_id, user_id, text)
+        await self.handle_prompt(chat_id, user_id, prompt_text, images=images)
 
     async def handle_command(self, chat_id: int, user_id: int, text: str):
         """Handle slash commands."""
@@ -437,9 +560,9 @@ class TelegramBot:
                 f"Unknown command: {cmd}. Try /help",
             )
 
-    async def handle_prompt(self, chat_id: int, user_id: int, text: str):
-        """Relay a prompt to Prime Agent and stream the response."""
-        logger.info("User %d → prompt: %s", user_id, text[:200])
+    async def handle_prompt(self, chat_id: int, user_id: int, text: str, images: list[dict] | None = None):
+        """Relay a prompt (with optional media) to Prime Agent and stream the response."""
+        logger.info("User %d → prompt: %s%s", user_id, text[:200], f" [+{len(images)} image(s)]" if images else "")
         session = self._get_or_create_session(user_id)
 
         async with session._lock:
@@ -469,7 +592,7 @@ class TelegramBot:
             edit_interval = self.config.stream_edit_interval_ms / 1000.0
 
             try:
-                async for event in session.rpc.prompt(text):
+                async for event in session.rpc.prompt(text, images=images):
                     if event.type == "error":
                         error_msg = event.data.get("error", "Unknown error")
                         logger.error("RPC error: %s", error_msg)

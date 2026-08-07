@@ -52,6 +52,24 @@ Each user gets a `memory.md` in `sessions/<user_id>/`:
 - **On idle shutdown / restart**: `_memory_injected` flag resets so memory reloads on next start
 - The memory file is created automatically on first-ever session with a template
 
+## Media Support
+
+The bot can receive and forward media to Prime Agent:
+
+| Telegram type | Handling |
+|---------------|----------|
+| **Photos** | Downloaded, base64-encoded, sent as image attachment to RPC |
+| **Image documents** | Same as photos (PNG/JPEG sent as documents) |
+| **Text files** (.txt, .md, .py, .json, etc.) | Downloaded, decoded as UTF-8, inlined in the prompt as a code block |
+| **Binary files** | Noted in prompt with filename + size (can't display as text) |
+| **Stickers** | Emoji noted in prompt |
+| **Voice/audio** | Noted in prompt (no transcription) |
+| **Video** | Noted in prompt (can't process video) |
+| **Location** | Coordinates noted in prompt |
+| **Captions** | Treated as the text prompt, combined with media note |
+
+Image attachments use the RPC protocol's `images` field: `{"type": "image", "data": "base64...", "mimeType": "image/png"}`.
+
 ## Restart After Changes
 
 ```bash

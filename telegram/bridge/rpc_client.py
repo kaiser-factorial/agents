@@ -121,12 +121,17 @@ class RPCClient:
 
         logger.info("Starting prime-agent RPC: %s", " ".join(cmd))
 
+        # Use a large read buffer — base64-encoded images in RPC events
+        # can exceed asyncio's default 64KB readline limit
+        READ_LIMIT = 100 * 1024 * 1024  # 100MB
+
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=READ_LIMIT,
             )
         except Exception as e:
             raise RuntimeError(f"Failed to start prime-agent: {e}")

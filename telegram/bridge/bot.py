@@ -895,7 +895,7 @@ class TelegramBot:
                 chat_id=chat_id,
                 text="🤔 *Thinking…*",
                 parse_mode="Markdown",
-                reply_to_message_id=message.get("message_id"),
+                reply_to_message_id=original_message.get("message_id") if original_message else None,
             )
             msg_id = placeholder.get("result", {}).get("message_id")
 

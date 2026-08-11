@@ -1,0 +1,4 @@
+interface:
+  display_name: "Design Data Visualizations"
+  short_description: "Route data questions to defensible visual encodings"
+  default_prompt: "Use $design-data-visualization to choose and validate a visualization for this dataset and analytical question."

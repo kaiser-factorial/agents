@@ -1,0 +1,22 @@
+[
+  {
+    "example_id": "EX-W01",
+    "file": "candidate.train.jsonl",
+    "line": 1,
+    "split": "train",
+    "target_id": "W01",
+    "decision_id": "D-W01",
+    "source": "source.json#/windows/W01",
+    "split_group": "run-A"
+  },
+  {
+    "example_id": "EX-W02",
+    "file": "candidate.train.jsonl",
+    "line": 2,
+    "split": "train",
+    "target_id": "W02",
+    "decision_id": "D-W02",
+    "source": "source.json#/windows/W02",
+    "split_group": "run-B"
+  }
+]

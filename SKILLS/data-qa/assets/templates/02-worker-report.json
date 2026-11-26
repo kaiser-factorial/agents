@@ -1,0 +1,29 @@
+{
+  "report_id": "<unique report ID and revision>",
+  "assignment_id": "<assignment ID>",
+  "packet_id": "<packet ID and revision>",
+  "snapshot_id": "<snapshot ID>",
+  "rubric_version": "<rubric revision>",
+  "worker": "<worker ID and actual model/version if available>",
+  "items": [
+    {
+      "target_id": "<target ID>",
+      "coverage": "<complete, partial, or unavailable; name any missing inputs>",
+      "proposed_label": "<task label, relationship with endpoints, or null>",
+      "proposed_disposition": "<accept, exclude, or hold>",
+      "rule_id": "<rule ID>",
+      "evidence": [
+        {
+          "source": "<source ID or path>",
+          "locator": "<exact field, span, interval, box, coordinate system, etc.>",
+          "observation": "<observed value, quotation, or verifiable description>"
+        }
+      ],
+      "alternative_considered": "<plausible alternative and why it loses, or null>",
+      "resolution_needed": "<missing fact or policy decision, or null>"
+    }
+  ],
+  "packet_findings": [
+    "<recurring problem and scope, or leave list empty>"
+  ]
+}

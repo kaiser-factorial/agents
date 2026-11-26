@@ -1,0 +1,36 @@
+{
+  "report_id": "RB-v1",
+  "assignment_id": "A2",
+  "packet_id": "P01-v1",
+  "snapshot_id": "fan-fixture-v1",
+  "rubric_version": "fan-r1",
+  "worker": "Reader B (simulated)",
+  "items": [
+    {
+      "target_id": "W01",
+      "coverage": "complete",
+      "proposed_label": "stopped",
+      "proposed_disposition": "accept",
+      "rule_id": "R3",
+      "evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W01/reference_tach",
+          "observation": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W01/aligned",
+          "observation": true
+        }
+      ],
+      "alternative_considered": "Vibration is high but the synchronized tachometer records zero.",
+      "resolution_needed": null
+    }
+  ],
+  "packet_findings": []
+}

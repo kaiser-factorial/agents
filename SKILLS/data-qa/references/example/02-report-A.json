@@ -1,0 +1,94 @@
+{
+  "report_id": "RA-v1",
+  "assignment_id": "A1",
+  "packet_id": "P01-v1",
+  "snapshot_id": "fan-fixture-v1",
+  "rubric_version": "fan-r1",
+  "worker": "Reader A (simulated)",
+  "items": [
+    {
+      "target_id": "W01",
+      "coverage": "complete",
+      "proposed_label": "running",
+      "proposed_disposition": "accept",
+      "rule_id": "R3",
+      "evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W01/vibration",
+          "observation": [
+            0.8,
+            0.7,
+            0.8
+          ]
+        }
+      ],
+      "alternative_considered": "High vibration led me to infer rotation.",
+      "resolution_needed": null
+    },
+    {
+      "target_id": "W02",
+      "coverage": "complete",
+      "proposed_label": "running",
+      "proposed_disposition": "accept",
+      "rule_id": "R3",
+      "evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W02/reference_tach",
+          "observation": [
+            705,
+            710,
+            700
+          ]
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W02/aligned",
+          "observation": true
+        }
+      ],
+      "alternative_considered": "All reference values exceed 600 RPM.",
+      "resolution_needed": null
+    },
+    {
+      "target_id": "W03",
+      "coverage": "complete",
+      "proposed_label": null,
+      "proposed_disposition": "exclude",
+      "rule_id": "R1",
+      "evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W03/vibration",
+          "observation": [
+            0.2,
+            null,
+            0.3
+          ]
+        }
+      ],
+      "alternative_considered": "Interpolating would change the agreed input.",
+      "resolution_needed": null
+    },
+    {
+      "target_id": "W04",
+      "coverage": "complete",
+      "proposed_label": null,
+      "proposed_disposition": "hold",
+      "rule_id": "R2",
+      "evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W04/aligned",
+          "observation": null
+        }
+      ],
+      "alternative_considered": "A high RPM alone cannot establish temporal alignment.",
+      "resolution_needed": "Recover the sync record."
+    }
+  ],
+  "packet_findings": [
+    "One window has reference values but no synchronization evidence."
+  ]
+}

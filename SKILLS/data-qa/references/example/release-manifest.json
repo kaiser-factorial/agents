@@ -1,0 +1,21 @@
+{
+  "candidate_id": "fan-demo-v1",
+  "intended_use": "Synthetic training-candidate demonstration only.",
+  "rubric_revision": "fan-r1",
+  "ledger_revision": "L01-v1",
+  "renderer_version": "fan-render-v1",
+  "split_scope": {
+    "train": 2,
+    "validation": 0,
+    "test": 0
+  },
+  "artifacts": {
+    "source.json": "79eb2f13ca716477bb92c3a51b03f33340399835cfeede5b78f2e0af85b95e26",
+    "01-packet-plan.json": "540fe32e4ef632d3703e9d8525c205bd3bc54faeaf95aa65403f40f1c732dda3",
+    "02-report-A.json": "265bfce3dfb84456d4d199c5ec46ac3da8ffc56de34ebf1ac24ce2744d6ba03a",
+    "02-report-B.json": "d89bab23b67b3a3c52ed443d6aa13af0bcda3cdc69f99f204c47d27ecbd56cf2",
+    "03-adjudication.json": "ce9be401639d5b8cc828117e6f9ac31fb4a649e059c0bff0cb63a4063d96e2d2",
+    "lineage.json": "6fd1b94e46f9bb3daa3a2ce828212b2b8295b3a3f42c9a0ba7d5cc86d8bfece9",
+    "candidate.train.jsonl": "006c1e35a8d33d2ba328d085f74709028582fac813e6baa6a1741382577d595c"
+  }
+}

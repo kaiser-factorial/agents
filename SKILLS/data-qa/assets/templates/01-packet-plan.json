@@ -1,0 +1,59 @@
+{
+  "plan_id": "<versioned plan ID>",
+  "intended_use": "<training behavior, prediction time, intended input and target>",
+  "source_snapshot": {
+    "id": "<snapshot ID>",
+    "uri": "<source or manifest of sources>",
+    "sha256": "<digest of file or manifest>"
+  },
+  "rubric": {
+    "version": "<rubric revision>",
+    "owner_decision_ref": "<approval record, or pending at pilot>",
+    "rules": [
+      {
+        "id": "<rule ID>",
+        "instruction": "<rule, boundary example, and exception or hold>"
+      }
+    ]
+  },
+  "decision_unit": "<what receives one target ID and how IDs are generated>",
+  "inventory": {
+    "locator": "<file, query at pinned snapshot, or source keys>",
+    "unique_targets": "<integer>"
+  },
+  "split_group": "<relationship or key that must stay together across evaluation splits>",
+  "evidence_conventions": "<field paths, coordinates, units, timebase, transforms, source layers>",
+  "chunking": {
+    "group_by": "<dependency and context boundary>",
+    "budget": "<target count AND reading or media cost>",
+    "oversize_or_missing": "<how to split with context or hold safely>"
+  },
+  "audit_plan": {
+    "full_review": "<which claims, exclusions, or hazards require independent source review>",
+    "random_audit": "<frame, grouping/strata, sample sizes, selection seed or frozen IDs, tolerance>",
+    "targeted_audit": "<distinct challenge set and reason>",
+    "escalation": "<trigger, scope of hold, replay and recheck>"
+  },
+  "packets": [
+    {
+      "packet_id": "<packet ID and revision>",
+      "target_ids": [
+        "<target ID>"
+      ],
+      "context_ids": [
+        "<context-only ID>"
+      ],
+      "source_access": "<paths/joins for the whole evidence>",
+      "assignments": [
+        {
+          "assignment_id": "<assignment ID>",
+          "reader": "<worker ID>",
+          "mode": "<first_pass or blind_overlap>",
+          "target_ids": [
+            "<assigned target ID>"
+          ]
+        }
+      ]
+    }
+  ]
+}

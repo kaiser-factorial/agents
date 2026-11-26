@@ -1,0 +1,2 @@
+{"input":{"vibration_rms_m_s2":[0.8,0.7,0.8]},"target":"stopped"}
+{"input":{"vibration_rms_m_s2":[0.6,0.7,0.6]},"target":"running"}

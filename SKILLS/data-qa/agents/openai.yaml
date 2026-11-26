@@ -1,0 +1,4 @@
+interface:
+  display_name: "Data QA"
+  short_description: "Adjudicate training data with source-backed review"
+  default_prompt: "Use $data-qa on this dataset and show me a pilot with source evidence and the examples the model would receive."

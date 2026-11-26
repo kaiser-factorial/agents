@@ -1,0 +1,79 @@
+{
+  "plan_id": "fan-plan-v1",
+  "intended_use": "Toy supervised training. Infer running/stopped from three vibration readings alone.",
+  "source_snapshot": {
+    "id": "fan-fixture-v1",
+    "uri": "source.json",
+    "sha256": "79eb2f13ca716477bb92c3a51b03f33340399835cfeede5b78f2e0af85b95e26"
+  },
+  "rubric": {
+    "version": "fan-r1",
+    "owner_decision_ref": "Fictional pilot assumptions for demonstration only.",
+    "rules": [
+      {
+        "id": "R1",
+        "instruction": "Require three numeric vibration readings. Exclude a window with a permanently missing input under this fixed-input task."
+      },
+      {
+        "id": "R2",
+        "instruction": "Require verified clock alignment for reference labels. Hold a window with unknown alignment."
+      },
+      {
+        "id": "R3",
+        "instruction": "With R1 and R2 met, label stopped when all tachometer values are 30 RPM or lower and running when all are 600 RPM or higher. Hold mixed or unavailable reference values. Export only vibration as input."
+      }
+    ]
+  },
+  "decision_unit": "One three-second observation window, keyed by the immutable W ID.",
+  "inventory": {
+    "locator": "source.json#/windows",
+    "unique_targets": 4
+  },
+  "split_group": "run_id. This demonstration only renders a training candidate.",
+  "evidence_conventions": "RFC 6901 JSON Pointer within source.json. Each array contains three consecutive one-second samples. aligned is the reference-to-sensor clock check.",
+  "chunking": {
+    "group_by": "One test rig and comparable acquisition conditions. Keep each run intact.",
+    "budget": "Four complete windows, 12 sensor/reference frame positions.",
+    "oversize_or_missing": "Keep windows whole. Apply R1 or R2 for missing inputs or alignment evidence."
+  },
+  "audit_plan": {
+    "full_review": "Primary rereads the complete four-window pilot, including proposed exclusions.",
+    "random_audit": "No sampled audit; all four windows get source review.",
+    "targeted_audit": "Blind overlapping assignment on W01 to expose confusion between the reference label and vibration signal.",
+    "escalation": "If a worker used vibration to assign the reference label, recheck every target in that worker's assignment under R3 before candidate export."
+  },
+  "packets": [
+    {
+      "packet_id": "P01-v1",
+      "target_ids": [
+        "W01",
+        "W02",
+        "W03",
+        "W04"
+      ],
+      "context_ids": [],
+      "source_access": "source.json#/windows plus the units in source.json#/units",
+      "assignments": [
+        {
+          "assignment_id": "A1",
+          "reader": "Reader A",
+          "mode": "first_pass",
+          "target_ids": [
+            "W01",
+            "W02",
+            "W03",
+            "W04"
+          ]
+        },
+        {
+          "assignment_id": "A2",
+          "reader": "Reader B",
+          "mode": "blind_overlap",
+          "target_ids": [
+            "W01"
+          ]
+        }
+      ]
+    }
+  ]
+}

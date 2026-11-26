@@ -1,0 +1,194 @@
+{
+  "ledger_id": "L01-v1",
+  "packet_id": "P01-v1",
+  "snapshot_id": "fan-fixture-v1",
+  "rubric_version": "fan-r1",
+  "adjudicator": "Primary (simulated)",
+  "report_ids": [
+    "RA-v1",
+    "RB-v1"
+  ],
+  "items": [
+    {
+      "decision_id": "D-W01",
+      "target_id": "W01",
+      "proposal_refs": [
+        "RA-v1/W01",
+        "RB-v1/W01"
+      ],
+      "verification_depth": "full_source",
+      "primary_evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W01/vibration",
+          "observation": [
+            0.8,
+            0.7,
+            0.8
+          ]
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W01/aligned",
+          "observation": true
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W01/reference_tach",
+          "observation": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "rationale_and_proposal_resolution": "Override reader A. The input vibration cannot supply its own reference label. Agree with reader B based on all three synchronized RPM readings.",
+      "rule_id": "R3",
+      "final_label": "stopped",
+      "disposition": "accept",
+      "training_role": "supervised_classification",
+      "export_ready": true,
+      "permitted_inputs_and_targets": {
+        "input": "/windows/W01/vibration",
+        "target": "stopped"
+      },
+      "resolution_needed": null,
+      "supersedes": null
+    },
+    {
+      "decision_id": "D-W02",
+      "target_id": "W02",
+      "proposal_refs": [
+        "RA-v1/W02"
+      ],
+      "verification_depth": "full_source",
+      "primary_evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W02/vibration",
+          "observation": [
+            0.6,
+            0.7,
+            0.6
+          ]
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W02/aligned",
+          "observation": true
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W02/reference_tach",
+          "observation": [
+            705,
+            710,
+            700
+          ]
+        }
+      ],
+      "rationale_and_proposal_resolution": "Confirm reader A. Input is complete, the clocks align, and every reference value exceeds the running threshold.",
+      "rule_id": "R3",
+      "final_label": "running",
+      "disposition": "accept",
+      "training_role": "supervised_classification",
+      "export_ready": true,
+      "permitted_inputs_and_targets": {
+        "input": "/windows/W02/vibration",
+        "target": "running"
+      },
+      "resolution_needed": null,
+      "supersedes": null
+    },
+    {
+      "decision_id": "D-W03",
+      "target_id": "W03",
+      "proposal_refs": [
+        "RA-v1/W03"
+      ],
+      "verification_depth": "full_source",
+      "primary_evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W03/vibration",
+          "observation": [
+            0.2,
+            null,
+            0.3
+          ]
+        }
+      ],
+      "rationale_and_proposal_resolution": "Confirm reader A. The permanent gap at index 1 makes this example ineligible for the fixed three-reading task.",
+      "rule_id": "R1",
+      "final_label": null,
+      "disposition": "exclude",
+      "training_role": "none",
+      "export_ready": false,
+      "permitted_inputs_and_targets": null,
+      "resolution_needed": null,
+      "supersedes": null
+    },
+    {
+      "decision_id": "D-W04",
+      "target_id": "W04",
+      "proposal_refs": [
+        "RA-v1/W04"
+      ],
+      "verification_depth": "full_source",
+      "primary_evidence": [
+        {
+          "source": "source.json",
+          "locator": "/windows/W04/vibration",
+          "observation": [
+            0.5,
+            0.7,
+            0.9
+          ]
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W04/aligned",
+          "observation": null
+        },
+        {
+          "source": "source.json",
+          "locator": "/windows/W04/reference_tach",
+          "observation": [
+            680,
+            690,
+            700
+          ]
+        }
+      ],
+      "rationale_and_proposal_resolution": "Confirm reader A. No synchronization evidence ties these RPM readings to this window.",
+      "rule_id": "R2",
+      "final_label": null,
+      "disposition": "hold",
+      "training_role": "none",
+      "export_ready": false,
+      "permitted_inputs_and_targets": null,
+      "resolution_needed": "Obtain a synchronization record for run-D and recheck R2.",
+      "supersedes": null
+    }
+  ],
+  "coverage": {
+    "owned_targets": 4,
+    "accepted": 2,
+    "excluded": 1,
+    "held": 1,
+    "outstanding_ids": []
+  },
+  "audit_record": {
+    "structural": "Four assigned targets have four current decisions. All five proposals map to a target.",
+    "random": "No sampled audit. The primary checked all four unique targets.",
+    "targeted_or_full": "One incorrect first-pass label among four primary-assignment proposals, corrected. One deliberately overlapping target produced a disagreement. The overlap supplies no estimate of corpus-wide disagreement."
+  },
+  "policy_replay": [
+    {
+      "trigger": "Reader A used the input as reference evidence on W01.",
+      "affected_population": "All four targets in assignment A1.",
+      "old_and_new_versions": "Unchanged rubric fan-r1. Applied R3 correctly in L01-v1.",
+      "result": "All four windows rechecked in the full review. One label corrected. W04 still held for sync evidence."
+    }
+  ]
+}

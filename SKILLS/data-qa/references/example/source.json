@@ -1,0 +1,66 @@
+{
+  "description": "Synthetic fan test rig for a workflow demonstration. Every number and record is invented.",
+  "units": {
+    "vibration": "m/s² RMS",
+    "reference_tach": "RPM",
+    "period": "1 second per sample"
+  },
+  "windows": {
+    "W01": {
+      "run_id": "run-A",
+      "vibration": [
+        0.8,
+        0.7,
+        0.8
+      ],
+      "reference_tach": [
+        0,
+        0,
+        0
+      ],
+      "aligned": true
+    },
+    "W02": {
+      "run_id": "run-B",
+      "vibration": [
+        0.6,
+        0.7,
+        0.6
+      ],
+      "reference_tach": [
+        705,
+        710,
+        700
+      ],
+      "aligned": true
+    },
+    "W03": {
+      "run_id": "run-C",
+      "vibration": [
+        0.2,
+        null,
+        0.3
+      ],
+      "reference_tach": [
+        0,
+        0,
+        0
+      ],
+      "aligned": true
+    },
+    "W04": {
+      "run_id": "run-D",
+      "vibration": [
+        0.5,
+        0.7,
+        0.9
+      ],
+      "reference_tach": [
+        680,
+        690,
+        700
+      ],
+      "aligned": null
+    }
+  }
+}

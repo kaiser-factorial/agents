@@ -1,0 +1,59 @@
+{
+  "ledger_id": "<ledger ID and revision>",
+  "packet_id": "<packet ID and revision>",
+  "snapshot_id": "<snapshot ID>",
+  "rubric_version": "<rubric revision>",
+  "adjudicator": "<primary reviewer ID>",
+  "report_ids": [
+    "<report ID>"
+  ],
+  "items": [
+    {
+      "decision_id": "<decision ID and revision>",
+      "target_id": "<target ID>",
+      "proposal_refs": [
+        "<report ID and target ID>"
+      ],
+      "verification_depth": "<full_source, random_source_check, targeted_source_check, or structural_only>",
+      "primary_evidence": [
+        {
+          "source": "<source ID>",
+          "locator": "<exact locator>",
+          "observation": "<primary observation; empty list when structural only>"
+        }
+      ],
+      "rationale_and_proposal_resolution": "<adjudicate each proposal, explain alternatives and override>",
+      "rule_id": "<rule ID>",
+      "final_label": "<task label, link, or null>",
+      "disposition": "<accept, exclude, or hold>",
+      "training_role": "<input/target role, grounding, or none>",
+      "export_ready": "<boolean; true only for exportable accepted targets>",
+      "permitted_inputs_and_targets": {
+        "input": "<permitted fields, spans, transforms>",
+        "target": "<permitted label/content>"
+      },
+      "resolution_needed": "<resolution or null>",
+      "supersedes": null
+    }
+  ],
+  "coverage": {
+    "owned_targets": "<integer>",
+    "accepted": "<integer>",
+    "excluded": "<integer>",
+    "held": "<integer>",
+    "outstanding_ids": []
+  },
+  "audit_record": {
+    "structural": "<checks and population>",
+    "random": "<population, selected IDs or manifest, errors/reviewed by stratum>",
+    "targeted_or_full": "<selection reason, IDs or manifest, findings/reviewed, corrections and recheck>"
+  },
+  "policy_replay": [
+    {
+      "trigger": "<rule or evidence change>",
+      "affected_population": "<query or target IDs across all packets>",
+      "old_and_new_versions": "<source/rubric/decisions>",
+      "result": "<owner decision if needed, replay and re-audit status>"
+    }
+  ]
+}
